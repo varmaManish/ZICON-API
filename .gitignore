@@ -1,1 +1,18 @@
-.venv
+cd "D:\SIDE PROEJECT\trading-view-alternative\trading-view-alternative-Api"
+
+# 1. Ensure .gitignore excludes local secrets, virtualenvs, and cache files
+@"
+
+.venv/
+__pycache__/
+*.py[cod]
+db.sqlite3
+staticfiles/
+.pytest_cache/
+"@ | Set-Content -Path .gitignore -Encoding UTF8
+
+# 2. Capture all installed packages (including django-cors-headers)
+pip freeze > requirements.txt
+
+# 3. Inspect branch and untracked/modified files
+git status
