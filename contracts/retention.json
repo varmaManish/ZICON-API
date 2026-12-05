@@ -1,0 +1,5 @@
+{
+  "retention_hours": 5,
+  "stored_timeframes": ["1m", "5m", "15m", "1h"],
+  "ring_1s_max_bars": 3600
+}
