@@ -1,106 +1,66 @@
 # Zicon API
 
-The backend for **Zicon**, a live crypto charting terminal. It handles accounts, saved layouts and drawings, price history, the admin tools and the contact form. Live prices do not pass through this API: they go from the service straight to the browser.
+REST API for **Zicon**, a live crypto charting terminal.
 
-Zicon is three repositories that run side by side:
+> This page describes the technical architecture of Zicon for public readers. It does not cover deployment, credentials or internal configuration.
 
-| Repo | What it does |
+## The three repositories
+
+| Repo | Role |
 |---|---|
-| **ZICON-API** (this one) | Django REST API, Celery jobs, database setup |
-| [ZICON-SERVICE](https://github.com/varmaManish/ZICON-SERVICE) | Ingestor (Binance to Redis and Postgres) and the live WebSocket gateway |
-| [ZICON-WEB](https://github.com/varmaManish/ZICON-WEB) | Angular web app |
+| [ZICON-API](https://github.com/varmaManish/ZICON-API) | REST API: accounts, saved layouts and drawings, price history, plan limits, administration |
+| [ZICON-SERVICE](https://github.com/varmaManish/ZICON-SERVICE) | Market data: the ingestor and the live WebSocket gateway |
+| [ZICON-WEB](https://github.com/varmaManish/ZICON-WEB) | Web app: landing page, charting terminal, account pages, admin |
 
-## What you need
+## System overview
 
-- Python 3.11 or newer
-- Docker Desktop (runs Postgres 16 and Redis)
-
-## Ports
-
-| Port | Used by |
-|---|---|
-| 5440 | Postgres (Docker) |
-| 6390 | Redis (Docker) |
-| 8300 | this API |
-
-## Setup
-
-```powershell
-# 1. Start Postgres and Redis
-docker compose -f dev\compose.yml up -d --wait
-
-# 2. Python packages
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-
-# 3. Settings: copy the example and fill in your own values
-copy .env.example .env
+```
+ Binance (REST + WebSocket)
+          |
+          v
+ +----------------------+   closed candles    +----------------+
+ |  ZICON-SERVICE       | ------------------> |  PostgreSQL    |
+ |  ingestor            |                     +----------------+
+ |                      |   live bar, quotes  +----------------+
+ |                      | ------------------> |  Redis         |
+ +----------------------+                     +----------------+
+          |                                          |
+          | price ticks (pub/sub)                    | tickets, limits
+          v                                          |
+ +----------------------+   WebSocket         +------+---------+
+ |  ZICON-SERVICE       | ------------------> |                |
+ |  live gateway        | <------------------ |   ZICON-WEB    |
+ +----------------------+   subscribe         |   (browser)    |
+                                              |                |
+ +----------------------+   HTTPS + JWT       |                |
+ |  ZICON-API           | <------------------ |                |
+ |  REST + background   | ------------------> |                |
+ |  jobs                |   history, account  +----------------+
+ +----------------------+   layouts, drawings
 ```
 
-Then, in this order:
+## Design decisions
 
-```powershell
-.\.venv\Scripts\python.exe manage.py migrate
-.\.venv\Scripts\python.exe manage.py setup_db_roles
-.\.venv\Scripts\python.exe manage.py ensure_admin --email you@example.com --password "choose-a-strong-password"
-.\.venv\Scripts\python.exe manage.py seed_symbols
-```
+- **Live prices bypass the API.** Ticks go from the ingestor through Redis to the gateway and straight to the browser. The API serves history and account data, so a busy API cannot slow the live chart.
+- **Open candles live in Redis, closed candles in Postgres.** A candle is written to the database about a second after it closes, with an upsert so repeats are harmless. If the ingestor stops, it backfills the gap from the exchange on restart.
+- **One ingestor leads at a time.** A leader lock in Redis lets a standby take over without duplicating writes.
+- **A rolling 24-hour window.** The database stays small. A scheduled job clears older candles in batches.
+- **Single-use WebSocket tickets.** The browser asks the API for a short-lived ticket and presents it to the gateway once. The gateway never calls the API or the database.
+- **Plan limits are enforced on the server.** Timeframes, drawings, indicators and live streams are limited by plan in the API and the gateway, not only in the interface.
+- **Per-account data isolation.** Each account's private data (watchlists, layouts, drawings) is kept separate from every other account's.
+- **Charting only.** Zicon does not place orders or connect to a broker. Market data comes from Binance and may be delayed. Nothing here is financial advice.
 
-- `setup_db_roles` creates the restricted database user the service uses.
-- `ensure_admin` creates (or updates) the admin login. Use your own password. Do not reuse one from a document.
-- `ensure_user --email ... --password ...` creates an ordinary account the same way.
-- `seed_symbols` adds BTCUSDT and ETHUSDT. Pass more tickers to add others, for example `seed_symbols SOLUSDT`.
-- Every command is safe to run again.
+## This repository: the API
 
-## Run
+**Stack:** Python, Django, Django REST Framework, JWT authentication, Celery with a scheduler, PostgreSQL, Redis.
 
-```powershell
-.\.venv\Scripts\python.exe manage.py runserver 8300
-.\.venv\Scripts\python.exe -m celery -A config worker -l info -P solo
-.\.venv\Scripts\python.exe -m celery -A config beat -l info
-```
+**Responsibilities**
 
-The worker and beat run the cleanup job that removes old candles every 15 minutes and other background tasks.
+- Accounts: sign up, sign in, token refresh, email verification, password reset.
+- Saved workspace: watchlists, layouts and chart drawings, with plan-based limits.
+- Price history: candles for the chart, read from the database with the newest bar merged in from Redis so there is no gap at a candle rollover.
+- Tickets for the live WebSocket connection.
+- Administration: system health, symbol management, contact inbox, plans and an audit log.
+- Background jobs: scheduled cleanup of candles outside the history window.
 
-Useful addresses once it runs:
-
-- `http://localhost:8300/healthz` is the health check
-- `http://localhost:8300/api/docs/` is the interactive API documentation
-- `http://localhost:8300/django-admin/` is Django's own admin
-
-## What it provides
-
-Routes live under `/api/v1/`:
-
-- `auth/`: sign up, sign in, token refresh, email verification, password reset
-- `me/`: the signed-in user's profile and plan limits
-- `contact/`: the public contact form (rate limited)
-- layouts, drawings, watchlists: saved per account, with limits that depend on the plan (Free or Pro)
-- `candles/`, `symbols/`: price history and symbol quotes
-- `admin/`: system health, symbols, users and plans, contact inbox, audit log, purge
-
-Each account's private data lives in its own database schema.
-
-## Settings
-
-Set these in `.env` (see `.env.example`):
-
-| Setting | Purpose |
-|---|---|
-| `SECRET_KEY` | Django secret key. Use a long random value |
-| `DEBUG` | `True` for local work, `False` anywhere public |
-| `DATABASE_URL`, `REDIS_URL` | Postgres and Redis connections |
-| `WS_GATEWAY_URL` | Address of the live gateway |
-| `AUTO_VERIFY_EMAIL` | Dev convenience. Set `False` once real email is configured |
-| `FRONTEND_URL` | Address of the web app, used in emails |
-| `CORS_ALLOWED_ORIGINS` | Web app addresses allowed to call the API |
-| `CONTACT_RATE` | Contact form limit, default `5/hour` |
-
-## History window
-
-`contracts/retention.json` sets how long candles are kept (24 hours). The service reads its own copy of this file. **Keep the two files identical**, or cleanup and backfill will disagree.
-
-## Notes
-
-- Never commit `.env`. It is in `.gitignore`.
-- Market data comes from Binance and may be delayed. Nothing here is financial advice.
+The API never subscribes to live ticks and never writes candles. That belongs to the service.
