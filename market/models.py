@@ -28,9 +28,12 @@ class Symbol(models.Model):
 class Candle(models.Model):
     class Timeframe(models.TextChoices):
         M1 = "1m"
+        M3 = "3m"
         M5 = "5m"
         M15 = "15m"
+        M30 = "30m"
         H1 = "1h"
+        H2 = "2h"
         H4 = "4h"
 
     pk = models.CompositePrimaryKey("symbol", "timeframe", "open_time")
